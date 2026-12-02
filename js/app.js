@@ -5,7 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadModel } from './loaders.js';
 import { toSTL, to3MF } from './export.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
-import { DEFAULTS, SHAPES, facePrims, faceTexture, faceFrame } from './sdf.js';
+import { DEFAULTS, SHAPES, POSES, facePrims, faceTexture, faceFrame, toOut, toUnit } from './sdf.js';
 
 const ICONS = { blob: '🫧', tazza: '☕', casetta: '🏠', stella: '⭐', cuore: '❤️', macchinina: '🚗', sedia: '🪑', papera: '🦆', fungo: '🍄' };
 const STORE = 'gelatina-params';
@@ -224,6 +224,7 @@ function poke(pt) { U.uPoke.value.copy(pt); U.uPokeAge.value = 0; U.uPokeAmp.val
 viewer.addEventListener('pointerdown', (e) => {
   if (e.target !== canvas) return;
   down = { x: e.clientX, y: e.clientY };
+  if (startHandleDrag(e)) return;
   const hit = pick(e);
   if (hit && onFace(hit.point)) {
     drag = { moved: false, p: null, n: null, start: hit.point.clone() };
@@ -234,6 +235,7 @@ viewer.addEventListener('pointerdown', (e) => {
 }, { capture: true });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (hdrag) { moveHandle(e); return; }
   if (drag) {
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) drag.moved = true;
     if (!drag.moved) return;
@@ -256,11 +258,12 @@ canvas.addEventListener('pointermove', (e) => {
   if (!e.buttons && now - lastHover > 90) {
     lastHover = now;
     const hit = pick(e);
-    canvas.style.cursor = hit && onFace(hit.point) ? 'grab' : '';
+    canvas.style.cursor = pickHandle(e) != null || (hit && onFace(hit.point)) ? 'grab' : '';
   }
 });
 
 canvas.addEventListener('pointerup', (e) => {
+  if (hdrag) { endHandleDrag(); down = null; return; }
   if (drag) {
     const d = drag;
     drag = null;
@@ -318,6 +321,7 @@ worker.onmessage = ({ data }) => {
     frames = data.frames.map((m) => makeGeometry(m, false));
     frameStart = performance.now();
     lastFrameIdx = -1;
+    updateHandles();
     return;
   }
   busy = false;
@@ -351,6 +355,7 @@ function showFinal(res) {
   infoEl.textContent = `${s.x.toFixed(0)} × ${s.y.toFixed(0)} × ${s.z.toFixed(0)} mm · ${cm3.toFixed(1).replace('.', ',')} cm³ · ~${Math.round(cm3 * 1.24)} g di PLA pieno`;
   if (res.info.faceMissing) infoEl.textContent += ' · la faccina qui non trova posto';
   updateDownloads();
+  updateHandles();
 }
 
 // ---------------------------------------------------------------- animazione
@@ -400,7 +405,7 @@ function renderShapes() {
     b.lastChild.textContent = s.name;
     b.title = s.name;
     b.classList.toggle('on', params.shape === s.k);
-    b.onclick = () => { if (params.shape === s.k) return; params.shape = s.k; params.facePos = null; save(); renderShapes(); syncFaceControls(); requestBuild(); };
+    b.onclick = () => { if (params.shape === s.k) return; params.shape = s.k; params.facePos = null; save(); renderShapes(); syncFaceControls(); syncPoses(); updateHandles(); requestBuild(); };
     shapesEl.append(b);
   }
 }
@@ -454,6 +459,153 @@ for (const id of ['skin', 'ink']) {
   });
 }
 
+// ---------------------------------------------------------------- pose e maniglie (solo per Lui)
+// Ogni pezzo del corpo ha un pallino: pancia, lobi e bozzi al centro, braccine sulla mano.
+const clonePose = (k) => ({ name: k, parts: JSON.parse(JSON.stringify(POSES[k].parts)) });
+const pose = () => { if (!params.pose) params.pose = clonePose('base'); return params.pose; };
+const handles = new THREE.Group();
+handles.renderOrder = 10;
+scene.add(handles);
+const handleGeo = new THREE.SphereGeometry(1, 20, 14);
+const handleMat = () => new THREE.MeshBasicMaterial({ color: 0xc9579f, depthTest: false, transparent: true, opacity: 0.9 });
+let selected = -1, hdrag = null, modella = false;
+const pointOf = (p) => (p.t === 'c' ? p.b : p.c);
+const handlesOn = () => modella && params.shape === 'blob' && current && current.info.map && !frames;
+
+function updateHandles() {
+  handles.visible = !!handlesOn();
+  if (!handles.visible) return;
+  const parts = pose().parts, map = current.info.map;
+  while (handles.children.length < parts.length) { const m = new THREE.Mesh(handleGeo, handleMat()); m.renderOrder = 10; handles.add(m); }
+  while (handles.children.length > parts.length) { const m = handles.children.pop(); m.material.dispose(); }
+  const r = params.size * 0.022;
+  parts.forEach((p, i) => {
+    const m = handles.children[i];
+    m.position.fromArray(toOut(map, pointOf(p)));
+    m.scale.setScalar(i === selected ? r * 1.35 : r);
+    m.material.color.set(i === selected ? 0x6c2a3e : 0xc9579f);
+    m.userData.idx = i;
+  });
+  syncPoseTools();
+}
+// il gemello dall'altra parte (stesso tipo, posizione specchiata in X)
+function mirrorOf(i) {
+  const parts = pose().parts, p = parts[i], q = pointOf(p);
+  if (Math.abs(q[0]) < 0.02) return -1;
+  let best = -1, bd = 0.05;
+  parts.forEach((o, j) => {
+    if (j === i || o.t !== p.t) return;
+    const w = pointOf(o), d = Math.hypot(w[0] + q[0], w[1] - q[1], w[2] - q[2]);
+    if (d < bd) { bd = d; best = j; }
+  });
+  return best;
+}
+function pickHandle(e) {
+  if (!handlesOn()) return null;
+  toNdc(e);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(handles.children)[0];
+  return hit ? hit.object.userData.idx : null;
+}
+function startHandleDrag(e) {
+  const i = pickHandle(e);
+  if (i == null) return false;
+  selected = i;
+  const parts = pose().parts, q = pointOf(parts[i]);
+  const n = camera.getWorldDirection(new THREE.Vector3());
+  const at = new THREE.Vector3().fromArray(toOut(current.info.map, q));
+  hdrag = {
+    i, mirror: document.getElementById('simm').checked ? mirrorOf(i) : -1,
+    lockX: document.getElementById('simm').checked && Math.abs(q[0]) < 0.02,
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(n, at), moved: false,
+  };
+  controls.enabled = false;
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = 'grabbing';
+  updateHandles();
+  return true;
+}
+function moveHandle(e) {
+  toNdc(e);
+  ray.setFromCamera(ndc, camera);
+  const pt = ray.ray.intersectPlane(hdrag.plane, new THREE.Vector3());
+  if (!pt) return;
+  hdrag.moved = true;
+  const parts = pose().parts, map = current.info.map;
+  const u = toUnit(map, [pt.x, pt.y, Math.max(0, pt.z)]);
+  if (hdrag.lockX) u[0] = 0;
+  const set = (p, v) => { if (p.t === 'c') p.b = v; else p.c = v; };
+  set(parts[hdrag.i], u);
+  if (hdrag.mirror >= 0) set(parts[hdrag.mirror], [-u[0], u[1], u[2]]);
+  pose().name = 'custom';
+  updateHandles();
+}
+function endHandleDrag() {
+  const moved = hdrag.moved;
+  hdrag = null;
+  controls.enabled = true;
+  canvas.style.cursor = '';
+  syncPoses();
+  if (moved) { save(); requestBuild(true); }
+}
+function scalePart(i, f) {
+  const parts = pose().parts;
+  const one = (p) => { if (p.t === 'c') { p.r *= f; p.r2 *= f; } else p.r = p.r.map((x) => x * f); };
+  one(parts[i]);
+  const j = document.getElementById('simm').checked ? mirrorOf(i) : -1;
+  if (j >= 0) one(parts[j]);
+  pose().name = 'custom';
+  syncPoses(); save();
+  clearTimeout(debounce);
+  debounce = setTimeout(() => requestBuild(true), 350);
+}
+// rotella sopra un pallino = più grande / più piccolo (e niente zoom della vista)
+viewer.addEventListener('wheel', (e) => {
+  const i = pickHandle(e);
+  if (i == null) return;
+  e.preventDefault(); e.stopPropagation();
+  selected = i;
+  scalePart(i, e.deltaY < 0 ? 1.08 : 1 / 1.08);
+  updateHandles();
+}, { capture: true, passive: false });
+
+const poseSec = document.getElementById('poseSec'), poseBox = document.getElementById('pose');
+for (const [k, p] of Object.entries(POSES)) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.dataset.v = k; b.textContent = p.name;
+  b.onclick = () => { params.pose = clonePose(k); params.facePos = null; selected = -1; save(); syncPoses(); syncFaceControls(); requestBuild(true); };
+  poseBox.append(b);
+}
+function syncPoses() {
+  poseSec.hidden = params.shape !== 'blob';
+  const name = params.pose ? params.pose.name : 'base';
+  poseBox.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === name));
+}
+function syncPoseTools() {
+  document.getElementById('modTools').hidden = !modella;
+  const parts = pose().parts;
+  for (const id of ['piu', 'meno']) document.getElementById(id).disabled = selected < 0;
+  document.getElementById('togli').disabled = selected < 0 || parts.length < 2;
+}
+document.getElementById('modella').onchange = (e) => { modella = e.target.checked; selected = -1; syncPoseTools(); updateHandles(); };
+document.getElementById('piu').onclick = () => { if (selected >= 0) { scalePart(selected, 1.15); updateHandles(); } };
+document.getElementById('meno').onclick = () => { if (selected >= 0) { scalePart(selected, 1 / 1.15); updateHandles(); } };
+document.getElementById('togli').onclick = () => {
+  const parts = pose().parts;
+  if (selected < 0 || parts.length < 2) return;
+  const j = document.getElementById('simm').checked ? mirrorOf(selected) : -1;
+  pose().parts = parts.filter((_, k) => k !== selected && k !== j);
+  pose().name = 'custom'; selected = -1;
+  syncPoses(); save(); updateHandles(); requestBuild(true);
+};
+document.getElementById('aggiungi').onclick = () => {
+  pose().parts.push({ t: 'e', c: [0, -0.3, 0.45], r: [0.12, 0.12, 0.12], k: 0.1 });
+  pose().name = 'custom'; selected = pose().parts.length - 1;
+  syncPoses(); save(); updateHandles(); requestBuild(true);
+};
+
+syncPoses();
+
 // ---------------------------------------------------------------- modelli dell'utente
 const dropEl = document.getElementById('drop');
 async function openFile(file) {
@@ -471,6 +623,8 @@ async function openFile(file) {
     params.facePos = null;
     renderShapes();
     syncFaceControls();
+    syncPoses();
+    updateHandles();
     requestBuild();
   } catch (e) {
     setStatus(String(e.message || e), true);
@@ -527,4 +681,4 @@ updateDownloads();
 
 // via
 requestBuild(false);
-window.gelatina = { params, requestBuild, U, camera, controls, get current() { return current; }, get drag() { return drag; }, onFace, pick: (x, y) => pick({ clientX: x, clientY: y }) };
+window.gelatina = { params, requestBuild, U, camera, controls, get current() { return current; }, get drag() { return drag; }, handles, onFace, pick: (x, y) => pick({ clientX: x, clientY: y }) };

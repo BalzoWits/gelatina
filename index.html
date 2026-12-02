@@ -45,6 +45,21 @@
       <p class="small">STL, 3MF oppure OBJ. Puoi anche trascinarlo sulla vista.</p>
     </section>
 
+    <section id="poseSec" hidden>
+      <h2>Posa</h2>
+      <div class="seg" id="pose"></div>
+      <label class="check"><input type="checkbox" id="modella"> Modellalo con le maniglie</label>
+      <div id="modTools" hidden>
+        <p class="small">Trascina i pallini per spostare pancia, lobi e braccine. Rotella sopra un pallino (o i pulsanti) per ingrandirlo.</p>
+        <label class="check"><input type="checkbox" id="simm" checked> Simmetrico</label>
+        <div class="tools">
+          <button type="button" class="btn ghost" id="piu">Più grande</button>
+          <button type="button" class="btn ghost" id="meno">Più piccolo</button>
+          <button type="button" class="btn ghost" id="aggiungi">Aggiungi bozzo</button>
+          <button type="button" class="btn ghost" id="togli">Togli</button>
+        </div>
+      </div>
+    </section>
     <section>
       <h2>Gelatina</h2>
       <div class="field"><label for="molle">Quanto è molle</label><input type="range" id="molle" min="0" max="100" step="1"><output></output></div>

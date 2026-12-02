@@ -15,6 +15,8 @@ Tutto passa da un campo di distanza con segno ([js/sdf.js](js/sdf.js)):
 
 La trasformazione animata si calcola su griglie rade, interpolando la distanza fra la forma vecchia e quella nuova, e viene mostrata prima che la mesh vera sia pronta. Il tremolio (respiro, colpetti, inclinazione verso il mouse) è nello shader e non tocca la geometria esportata. La faccina si sposta trascinandola sul modello: durante il trascinamento è un'anteprima disegnata nello shader (texture 2D proiettata lungo la normale), al rilascio si ricostruisce. La posizione si salva in frazioni della misura e viene riportata sulla superficie a ogni ricostruzione; cambiando forma torna davanti.
 
+**Lui** (la mascotte) è fatto di pezzi morbidi fusi insieme (pancia ed ellissoidi, braccine a capsula: `POSES` in sdf.js). Le pose pronte sono elenchi di pezzi; "Modellalo con le maniglie" mostra un pallino per pezzo da trascinare (simmetrico di default), con rotella o pulsanti per la grandezza e bozzi da aggiungere o togliere. Le maniglie passano dalle coordinate della posa ai mm del modello con `toOut`/`toUnit`, lo stesso "sedersi" di `body()`. Lui si scala su una larghezza fissa (1,32 unità = misura scelta), così cambiando posa non cambia grandezza. La faccina usa le proporzioni del buddy ESP32.
+
 "Faccina in un altro colore" esporta un 3MF con corpo e faccina come oggetti separati: intarsio se è incisa, pezzo appoggiato se è in rilievo. I file non contengono impostazioni di stampa.
 
 ## File
@@ -31,6 +33,7 @@ La trasformazione animata si calcola su griglie rade, interpolando la distanza f
 ## Prove
 
 - `node test/node-test.mjs`: tutte le forme, faccine a due colori, modello da mesh, fotogrammi
+- `node test/pose-test.mjs`: tutte le pose di Lui e il giro andata/ritorno delle coordinate delle maniglie
 - `node test/e2e.mjs`: Chrome headless (playwright-core di Documents/officina), screenshot in `out/`
 
 In locale serve un server qualsiasi (i moduli non vanno da `file://`). `/torna.js` esiste solo su balzowits.github.io.

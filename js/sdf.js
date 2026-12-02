@@ -58,18 +58,59 @@ function sdHeart(px, py) {
 
 // ---------------------------------------------------------------- libreria di forme
 // Unità arbitrarie, Z in alto, base a z=0, davanti verso -Y. Poi si scalano alla misura scelta.
+// ---- Lui: corpo fatto di pezzi morbidi fusi insieme. Una posa = un elenco di pezzi.
+//   { t: 'e', c, r: [a, b, c], k }      ellissoide (pancia, lobi, bozzi)
+//   { t: 'c', a, b, r, r2, k }           capsula da a (spalla) a b (mano), raggio da r a r2 (braccine)
+// k = morbidezza dell'attacco al resto. Misure in unità: la posa "base" è larga 1,32.
+function sdCapsule(x, y, z, a, b, ra, rb) {
+  const px = x - a[0], py = y - a[1], pz = z - a[2], bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+  const h = clamp((px * bx + py * by + pz * bz) / (bx * bx + by * by + bz * bz || 1), 0, 1);
+  return len3(px - bx * h, py - by * h, pz - bz * h) - (ra + (rb - ra) * h);
+}
+const E = (c, r, k = 0.12) => ({ t: 'e', c, r, k });
+const C = (a, b, r = 0.09, r2 = 0.08, k = 0.08) => ({ t: 'c', a, b, r, r2, k });
+const pair = (f) => [f(-1), f(1)];
+const lobes = (dx = 0.18, z = 0.5, r = 0.16, y = -0.02) => pair((s) => E([s * dx, y, z], [r, r, r]));
+const arms = (a, b, r, r2) => pair((s) => C([s * a[0], a[1], a[2]], [s * b[0], b[1], b[2]], r, r2));
+const BODY = E([0, 0, 0.27], [0.5, 0.4, 0.3], 0);
+export const POSES = {
+  base: { name: 'Base', parts: [BODY, ...lobes(), ...arms([0.34, -0.03, 0.2], [0.56, -0.05, 0.15])] },
+  saluto: { name: 'Saluto', parts: [BODY, ...lobes(), C([-0.34, -0.03, 0.2], [-0.56, -0.05, 0.15]), C([0.33, -0.03, 0.3], [0.5, -0.08, 0.62], 0.085, 0.095)] },
+  evviva: { name: 'Evviva', parts: [BODY, ...lobes(), ...arms([0.32, -0.03, 0.32], [0.52, -0.06, 0.66], 0.085, 0.095)] },
+  abbraccio: { name: 'Abbraccio', parts: [BODY, ...lobes(), ...arms([0.3, -0.12, 0.22], [0.15, -0.44, 0.2], 0.09, 0.085)] },
+  seduto: { name: 'Seduto', parts: [E([0, 0, 0.22], [0.56, 0.45, 0.24], 0), ...lobes(0.2, 0.42, 0.15), ...arms([0.38, -0.05, 0.14], [0.56, -0.12, 0.06], 0.085, 0.075)] },
+  torre: { name: 'Allungato', parts: [E([0, 0, 0.45], [0.34, 0.32, 0.45], 0), ...lobes(0.13, 0.88, 0.13), ...arms([0.27, -0.03, 0.45], [0.47, -0.05, 0.38], 0.08, 0.07)] },
+  pozza: { name: 'Sciolto', parts: [E([0, 0, 0.1], [0.72, 0.56, 0.14], 0), ...lobes(0.2, 0.2, 0.11), ...arms([0.5, 0, 0.08], [0.8, -0.06, 0.05], 0.075, 0.065)] },
+  inclinato: { name: 'Inclinato', parts: [E([0.06, 0, 0.27], [0.5, 0.4, 0.3], 0), E([-0.03, -0.02, 0.5], [0.16, 0.16, 0.16]), E([0.33, -0.02, 0.48], [0.16, 0.16, 0.16]), C([-0.3, -0.03, 0.2], [-0.52, -0.05, 0.22]), C([0.4, -0.03, 0.18], [0.6, -0.05, 0.08])] },
+  giu: { name: 'Giù di morale', parts: [E([0, 0, 0.25], [0.52, 0.42, 0.27], 0), ...lobes(0.24, 0.4, 0.14), ...arms([0.4, -0.03, 0.18], [0.5, -0.1, 0.04], 0.08, 0.075)] },
+};
+const LUI_REF = 1.32;
+
+export function blobF(parts) {
+  return (x, y, z) => {
+    let d = Infinity;
+    for (const p of parts) {
+      const e = p.t === 'c'
+        ? sdCapsule(x, y, z, p.a, p.b, p.r, p.r2)
+        : sdEllipsoid(x - p.c[0], y - p.c[1], z - p.c[2], p.r[0], p.r[1], p.r[2]);
+      d = d === Infinity ? e : p.k > 0 ? smin(d, e, p.k) : Math.min(d, e);
+    }
+    return Math.max(d, 0.02 - z);
+  };
+}
+export function blobShape(parts) {
+  const b = [Infinity, Infinity, 0, -Infinity, -Infinity, -Infinity];
+  const grow = (q, r) => { for (let i = 0; i < 3; i++) { b[i] = Math.min(b[i], q[i] - r[i]); b[i + 3] = Math.max(b[i + 3], q[i] + r[i]); } };
+  for (const p of parts) {
+    if (p.t === 'c') { const r = Math.max(p.r, p.r2); grow(p.a, [r, r, r]); grow(p.b, [r, r, r]); } else grow(p.c, p.r);
+  }
+  for (let i = 0; i < 6; i++) b[i] += i < 3 ? -0.06 : 0.06;
+  b[2] = 0;
+  return { name: 'Lui', bounds: b, ref: LUI_REF, f: blobF(parts) };
+}
+
 export const SHAPES = {
-  blob: {
-    name: 'Lui', bounds: [-0.66, -0.46, 0, 0.66, 0.46, 0.72],
-    f(x, y, z) {
-      let d = sdEllipsoid(x, y, z - 0.27, 0.5, 0.4, 0.3);
-      d = smin(d, sdSphere(x - 0.18, y + 0.02, z - 0.5, 0.16), 0.12);
-      d = smin(d, sdSphere(x + 0.18, y + 0.02, z - 0.5, 0.16), 0.12);
-      d = smin(d, sdEllipsoid(x - 0.48, y + 0.04, z - 0.17, 0.13, 0.1, 0.085), 0.08);
-      d = smin(d, sdEllipsoid(x + 0.48, y + 0.04, z - 0.17, 0.13, 0.1, 0.085), 0.08);
-      return Math.max(d, 0.02 - z);
-    },
-  },
+  blob: blobShape(POSES.base.parts),
   tazza: {
     name: 'Tazza', bounds: [-0.32, -0.32, 0, 0.6, 0.32, 0.66],
     f(x, y, z) {
@@ -299,16 +340,23 @@ const arcOf = (cx, cy, r, n = 16) => Array.from({ length: n + 1 }, (_, i) => { c
 export const EXPRESSIONS = ['felice', 'sorpreso', 'assonnato', 'triste'];
 export const FACE_BOX = { u: 0.5, vLo: -0.3, vHi: 0.26 }; // ingombro della faccina in unità W
 
+// Proporzioni prese dal buddy ESP32 (schermo 240 px): occhi a ±64 px, raggio 8, a quota 104; bocca larga ±80 px
+// a quota 140 che scende di 15 px al centro e alza le punte (MOUTH_TIP 0,5). Qui 1 W = 235 px, centro a quota 130.
+const PX = 1 / 235, CY = 130;
+const mouthOf = (curve, drop = 0, half = 80) => strokeOf((x) => {
+  const u = x / (half * PX), u2 = u * u, u8 = u2 * u2 * u2 * u2;
+  return (CY - (140 + drop + 15 * curve * ((1 - u2) - 0.5 * u8))) * PX;
+}, -half * PX, half * PX, 32);
 export function facePrims(expr, t) {
-  const eyes = (f) => [f(-0.25), f(0.25)];
+  const ex = 64 * PX, ey = (CY - 104) * PX, er = 8 * PX;
+  const eyes = (f) => [f(-ex), f(ex)];
   switch (expr) {
-    case 'sorpreso': return [...eyes((x) => ({ type: 'ellipse', c: [x, 0.12], r: [0.055, 0.085] })), { type: 'ring', c: [0, -0.12], r: 0.07, t }];
-    case 'assonnato': return [...eyes((x) => ({ type: 'stroke', pts: arcOf(x, 0.06, 0.07), t })), { type: 'stroke', pts: strokeOf((x) => -0.1 + 0.07 * (x / 0.2) ** 2, -0.2, 0.2), t }];
-    case 'triste': return [...eyes((x) => ({ type: 'circle', c: [x, 0.08], r: 0.072 })), { type: 'stroke', pts: strokeOf((x) => -0.1 - 0.1 * (x / 0.26) ** 2, -0.26, 0.26), t }];
-    default: return [...eyes((x) => ({ type: 'circle', c: [x, 0.1], r: 0.06 })), { type: 'stroke', pts: strokeOf((x) => -0.09 + 0.13 * Math.abs(x / 0.34) ** 3, -0.34, 0.34), t }];
+    case 'sorpreso': return [...eyes((x) => ({ type: 'ellipse', c: [x, ey], r: [er * 0.85, er * 2.1] })), { type: 'ring', c: [0, (CY - 150) * PX], r: 13 * PX, t }];
+    case 'assonnato': return [...eyes((x) => ({ type: 'stroke', pts: strokeOf((u) => ey + 4 * PX * (1 - ((u - x) / (11 * PX)) ** 2), x - 11 * PX, x + 11 * PX, 12), t })), { type: 'stroke', pts: mouthOf(0.5, 0, 60), t }];
+    case 'triste': return [...eyes((x) => ({ type: 'circle', c: [x, (CY - 112) * PX], r: er * 1.15 })), { type: 'stroke', pts: mouthOf(-0.95, 8), t }];
+    default: return [...eyes((x) => ({ type: 'circle', c: [x, ey], r: er })), { type: 'stroke', pts: mouthOf(1), t }];
   }
 }
-
 function segDist(px, py, ax, ay, bx, by) {
   const dx = bx - ax, dy = by - ay;
   const h = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
@@ -366,7 +414,7 @@ export function faceFrame(n, rotDeg = 0) {
 // ---------------------------------------------------------------- costruzione
 export const DEFAULTS = {
   shape: 'blob', size: 60, molle: 45, colata: 35, gonfio: 0,
-  faccia: 'rilievo', espressione: 'felice', facciaDim: 55, facciaRot: 0, facePos: null, dueColori: false, qualita: 'normale',
+  faccia: 'rilievo', espressione: 'felice', facciaDim: 55, facciaRot: 0, facePos: null, pose: null, dueColori: false, qualita: 'normale',
 };
 
 function sourceBounds(src) {
@@ -397,7 +445,8 @@ export function prepare(params, src, cache = {}, srcKey = 'x') {
   // forma di partenza scalata: lato maggiore = size, centrata in XY, base a z=0
   const b = sourceBounds(src);
   const dims = [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
-  const scale = size / Math.max(...dims);
+  // Lui si scala su una larghezza fissa: cambiando posa (braccio alzato) non cambia la sua grandezza
+  const scale = size / ((src.kind === 'shape' && src.shape.ref) || Math.max(...dims));
   const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2;
   const half = [dims[0] * scale / 2, dims[1] * scale / 2, dims[2] * scale];
   const padSteps = Math.ceil((2.2 * sigma) / (0.05 * size));
@@ -461,7 +510,8 @@ export function prepare(params, src, cache = {}, srcKey = 'x') {
   const widthX = (hi[0] - lo[0]) * cell;
 
   const face = P.faccia === 'nessuna' ? null : placeFace(P, body, bmin, bmax, height, widthX, cell, size, src.shape);
-  return { P, size, cell, body, face, bmin, bmax, height, sag };
+  const map = { scale, cx, cy, bz: b[2], zb, zcut, squash, H, sag };
+  return { P, size, cell, body, face, bmin, bmax, height, sag, map };
 }
 
 // Dove va la faccina: punto sulla superficie + normale. Senza scelta dell'utente: davanti (-Y) al 58% dell'altezza.
@@ -470,7 +520,7 @@ function placeFace(P, body, bmin, bmax, height, widthX, cell, size, shape) {
   // alcune forme hanno la faccia altrove (papera: sulla testa, più piccola)
   const alt = (shape && shape.faceAlt) || DEFAULT_ALT;
   const W = (P.facciaDim / 100) * Math.min(widthX, 1.5 * height) * ((shape && shape.faceDim) || 1);
-  const t = Math.max(0.022, 0.55 / W); // mezza larghezza del tratto: almeno 1,1 mm di linea
+  const t = Math.max(0.012, 0.55 / W); // mezza larghezza del tratto: sottile come sul buddy, ma almeno 1,1 mm di linea
   const h = clamp(0.035 * W, 0.8, 3);
   const grad = (p) => {
     const e = cell * 0.5;
@@ -552,6 +602,19 @@ function placeFace(P, body, bmin, bmax, height, widthX, cell, size, shape) {
     W, t, h, p, frame, prims: facePrims(P.espressione, t), slab,
     wLo: wMin - 2.5 * h - cell, wHi: wMax + 3.5 * h + cell,
   };
+}
+
+// da coordinate della forma di partenza (unità della posa) a mm del modello finale, e ritorno.
+// È lo stesso "sedersi" che fa body(): allargamento in basso e abbassamento; la sfocatura non sposta i centri.
+export function toOut(m, p) {
+  const xs = (p[0] - m.cx) * m.scale, ys = (p[1] - m.cy) * m.scale, zs = (p[2] - m.bz) * m.scale;
+  const hr = clamp((zs - m.zb) / m.H, 0, 1), k = 1 + m.sag * (1 - hr) * (1 - hr);
+  return [xs * k, ys * k, m.zb + (zs - m.zb) * m.squash - m.zcut];
+}
+export function toUnit(m, q) {
+  const zs = m.zb + (q[2] + m.zcut - m.zb) / m.squash;
+  const hr = clamp((zs - m.zb) / m.H, 0, 1), k = 1 + m.sag * (1 - hr) * (1 - hr);
+  return [q[0] / k / m.scale + m.cx, q[1] / k / m.scale + m.cy, zs / m.scale + m.bz];
 }
 
 // griglia rada della forma, per i fotogrammi della trasformazione

@@ -5,7 +5,7 @@
 //                       { type: 'final', job, parts: [{ name, mesh: { pos, idx, groups } }], info, face }
 //                       { type: 'error', job, error }
 import Module from '../lib/manifold.js';
-import { SHAPES, prepare, coarse, frameTimes, morphSdf, gridBounds } from './sdf.js';
+import { SHAPES, POSES, blobShape, prepare, coarse, frameTimes, morphSdf, gridBounds } from './sdf.js';
 import { buildParts, packPart } from './build.js';
 
 const ready = Module().then((w) => { w.setup(); return w; });
@@ -20,8 +20,14 @@ self.onmessage = async ({ data }) => {
   try {
     const wasm = await ready;
     const t0 = performance.now();
-    const key = params.shape;
-    const src = SHAPES[key] ? { kind: 'shape', shape: SHAPES[key] } : sources.get(key);
+    let key = params.shape;
+    let src = SHAPES[key] ? { kind: 'shape', shape: SHAPES[key] } : sources.get(key);
+    if (key === 'blob') {
+      // Lui in posa: la forma dipende dai pezzi, e la chiave della cache pure
+      const parts = (params.pose && params.pose.parts) || POSES.base.parts;
+      src = { kind: 'shape', shape: blobShape(parts) };
+      key = 'blob:' + JSON.stringify(parts);
+    }
     if (!src) throw new Error('Modello non trovato: ricaricalo.');
     // prima l'anteprima rada (veloce) per i fotogrammi, poi il modello vero
     const target = coarse(prepare({ ...params, qualita: 'anteprima', faccia: 'nessuna' }, src, cacheC, key));
@@ -53,7 +59,7 @@ self.onmessage = async ({ data }) => {
     if (!out.length) throw new Error('Non è rimasto niente da stampare: prova ad abbassare "Quanto è molle".');
     const F = M.face;
     const face = F ? { W: F.W, t: F.t, h: F.h, p: F.p, U: F.frame.U, V: F.frame.V, N: F.frame.N, size: M.size } : null;
-    const info = { ms: Math.round(performance.now() - t0), volume, height: M.height, faceMissing: params.faccia !== 'nessuna' && !F };
+    const info = { ms: Math.round(performance.now() - t0), volume, height: M.height, faceMissing: params.faccia !== 'nessuna' && !F, map: M.map };
     self.postMessage({ type: 'final', job, parts: out, info, face }, transfer);
   } catch (e) {
     self.postMessage({ type: 'error', job, error: String(e && e.message ? e.message : e) });

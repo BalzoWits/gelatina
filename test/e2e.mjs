@@ -33,7 +33,30 @@ try {
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await done(); log('blob: ' + await page.textContent('#info')); await shot('1-blob');
-
+  // faccina nuova da vicino
+  await page.evaluate(() => { const g = window.gelatina, f = g.current.face; g.controls.target.set(...f.p); g.camera.position.set(f.p[0] + 8, f.p[1] - f.W * 1.8, f.p[2] + 6); g.controls.update(); });
+  await page.waitForTimeout(500); await shot('1b-faccia');
+  await page.evaluate(() => { const g = window.gelatina; g.controls.target.set(0, 0, 14); g.camera.position.set(60, -150, 80); g.controls.update(); g.camera.updateMatrixWorld(); });
+  for (const p of ['Saluto', 'Sciolto', 'Allungato', 'Abbraccio']) {
+    await page.click(`#pose button:has-text("${p}")`);
+    await done(); log(p + ': ' + await page.textContent('#info')); await shot('1c-posa-' + p);
+  }
+  await page.click('#pose button:has-text("Base")'); await done();
+  await page.check('#modella'); await page.waitForTimeout(600); await shot('1d-maniglie');
+  // trascino la mano destra (ultimo pezzo) verso l'alto
+  const hp = await page.evaluate(() => {
+    const g = window.gelatina, c = document.getElementById('c').getBoundingClientRect();
+    g.camera.updateMatrixWorld();
+    const h = g.handles.children[g.handles.children.length - 1].position.clone().project(g.camera);
+    return [c.left + (h.x + 1) / 2 * c.width, c.top + (1 - h.y) / 2 * c.height];
+  });
+  await page.mouse.move(...hp); await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(hp[0] + i * 3, hp[1] - i * 14);
+  await shot('1e-trascino-mano'); await page.mouse.up();
+  await done(); await shot('1f-mano-alzata');
+  log('posa ' + await page.evaluate(() => window.gelatina.params.pose.name + ' ' + JSON.stringify(window.gelatina.params.pose.parts.map((p) => (p.b || p.c).map((x) => +x.toFixed(2))))));
+  await page.uncheck('#modella');
+  await page.click('#pose button:has-text("Base")'); await done();
   await page.click('#shapes button:has-text("Tazza")');
   for (const ms of [500, 350, 350, 350]) { await page.waitForTimeout(ms); await shot('2-morph-' + Date.now() % 100000); }
   await done(); log('tazza: ' + await page.textContent('#info')); await shot('3-tazza');
