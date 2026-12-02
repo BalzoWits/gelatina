@@ -4,7 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadModel } from './loaders.js';
 import { toSTL, to3MF } from './export.js';
-import { DEFAULTS, SHAPES } from './sdf.js';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { DEFAULTS, SHAPES, facePrims, faceTexture, faceFrame } from './sdf.js';
 
 const ICONS = { blob: '🫧', tazza: '☕', casetta: '🏠', stella: '⭐', cuore: '❤️', macchinina: '🚗', sedia: '🪑', papera: '🦆', fungo: '🍄' };
 const STORE = 'gelatina-params';
@@ -77,32 +78,29 @@ vec3 jelly(vec3 p, vec3 n) {
   return q;
 }
 `;
-// faccina colorata per pixel: disegno 2D (distanza codificata) + superficie davanti, proiettati lungo Y
+// anteprima della faccina mentre la trascini: disegno 2D proiettato lungo la normale del punto
 const blankTex = () => { const t = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat); t.needsUpdate = true; return t; };
 const F = {
-  uFaceOn: { value: 0 }, uInk: { value: new THREE.Color() },
+  uFaceOn: { value: 0 }, uInk: { value: new THREE.Color(colors.ink) },
   uDrawTex: { value: blankTex() }, uDrawMin: { value: new THREE.Vector2() }, uDrawSize: { value: new THREE.Vector2(1, 1) }, uDrawScale: { value: 1 },
-  uFrontTex: { value: blankTex() }, uFrontMin: { value: new THREE.Vector2() }, uFrontSize: { value: new THREE.Vector2(1, 1) },
-  uFrontY0: { value: 0 }, uFrontRange: { value: 1 }, uFaceDepth: { value: 1 },
+  uP: { value: new THREE.Vector3() }, uU: { value: new THREE.Vector3(1, 0, 0) }, uV: { value: new THREE.Vector3(0, 0, 1) }, uN: { value: new THREE.Vector3(0, -1, 0) },
+  uFaceDepth: { value: 1 },
 };
 const FACE_FRAG = /* glsl */ `
-uniform float uFaceOn, uDrawScale, uFrontY0, uFrontRange, uFaceDepth;
-uniform vec3 uInk;
-uniform sampler2D uDrawTex, uFrontTex;
-uniform vec2 uDrawMin, uDrawSize, uFrontMin, uFrontSize;
+uniform float uFaceOn, uDrawScale, uFaceDepth;
+uniform vec3 uInk, uP, uU, uV, uN;
+uniform sampler2D uDrawTex;
+uniform vec2 uDrawMin, uDrawSize;
 varying vec3 vObj;
 `;
 const FACE_APPLY = /* glsl */ `
 if (uFaceOn > 0.5) {
-  vec2 ud = (vObj.xz - uDrawMin) / uDrawSize;
-  vec2 uf = (vObj.xz - uFrontMin) / uFrontSize;
-  if (ud.x > 0.0 && ud.y > 0.0 && ud.x < 1.0 && ud.y < 1.0) {
+  vec3 d3 = vObj - uP;
+  vec2 ud = (vec2(dot(d3, uU), dot(d3, uV)) - uDrawMin) / uDrawSize;
+  if (ud.x > 0.0 && ud.y > 0.0 && ud.x < 1.0 && ud.y < 1.0 && abs(dot(d3, uN)) < uFaceDepth) {
     float d = (0.5 - texture2D(uDrawTex, ud).r) * uDrawScale;
-    float f = texture2D(uFrontTex, uf).r;
-    if (f < 0.995 && abs(vObj.y - (uFrontY0 + f * uFrontRange)) < uFaceDepth) {
-      float w = max(fwidth(d), 1e-4);
-      diffuseColor.rgb = mix(diffuseColor.rgb, uInk, 1.0 - smoothstep(-w, w, d));
-    }
+    float w = max(fwidth(d), 1e-4);
+    diffuseColor.rgb = mix(diffuseColor.rgb, uInk, 1.0 - smoothstep(-w, w, d));
   }
 }
 `;
@@ -115,49 +113,53 @@ function jellify(mat, face) {
   };
   return mat;
 }
-const material = jellify(new THREE.MeshPhysicalMaterial({
-  vertexColors: true, roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.2,
+const skinMat = jellify(new THREE.MeshPhysicalMaterial({
+  color: colors.skin, roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.2,
   sheen: 0.2, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffe3f4'),
 }), true);
-function setFace(face) {
-  F.uInk.value.set(colors.ink);
-  F.uFaceOn.value = face ? 1 : 0;
-  if (!face) return;
-  const tex = (o) => {
-    const t = new THREE.DataTexture(o.data, o.nx, o.ny, THREE.RedFormat, THREE.UnsignedByteType);
-    t.unpackAlignment = 1; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
-    return t;
-  };
-  F.uDrawTex.value.dispose(); F.uFrontTex.value.dispose();
-  F.uDrawTex.value = tex(face.draw); F.uDrawMin.value.fromArray(face.draw.min); F.uDrawSize.value.fromArray(face.draw.size); F.uDrawScale.value = face.draw.scale;
-  F.uFrontTex.value = tex(face.front); F.uFrontMin.value.fromArray(face.front.min); F.uFrontSize.value.fromArray(face.front.size);
-  F.uFrontY0.value = face.front.y0; F.uFrontRange.value = face.front.range; F.uFaceDepth.value = face.depth;
-}
+const inkMat = jellify(new THREE.MeshPhysicalMaterial({ color: colors.ink, roughness: 0.42, clearcoat: 0.5, clearcoatRoughness: 0.3 }), false);
+const mats = [skinMat, inkMat];
 const depthMat = jellify(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
+
+let drawKey = '';
+function prepareDrawTex(face) {
+  const key = `${params.espressione}|${face.W}|${face.t}`;
+  if (key === drawKey) return;
+  drawKey = key;
+  const o = faceTexture(facePrims(params.espressione, face.t), face.W);
+  const t = new THREE.DataTexture(o.data, o.nx, o.ny, THREE.RedFormat, THREE.UnsignedByteType);
+  t.unpackAlignment = 1; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  F.uDrawTex.value.dispose();
+  F.uDrawTex.value = t;
+  F.uDrawMin.value.fromArray(o.min); F.uDrawSize.value.fromArray(o.size); F.uDrawScale.value = o.scale;
+  F.uFaceDepth.value = face.W * 0.35;
+}
+function setPreview(p, n) {
+  if (!p) { F.uFaceOn.value = 0; inkMat.color.set(colors.ink); return; }
+  const fr = faceFrame([n.x, n.y, n.z], params.facciaRot || 0);
+  F.uP.value.copy(p); F.uU.value.fromArray(fr.U); F.uV.value.fromArray(fr.V); F.uN.value.fromArray(fr.N);
+  F.uFaceOn.value = 1;
+  inkMat.color.set(colors.skin); // la faccina vecchia si spegne mentre la sposti
+}
 
 const group = new THREE.Group();
 scene.add(group);
 
-function makeGeometry(m, ink) {
+// crease: spigoli vivi sulle pareti della faccina, superficie liscia altrove (normali calcolate in mm)
+function makeGeometry(m, crisp) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
   g.setIndex(new THREE.BufferAttribute(m.idx, 1));
-  g.computeVertexNormals();
-  g.userData = { ink };
-  paint(g);
-  return g;
-}
-function paint(g) {
-  const n = g.attributes.position.count;
-  const col = new Float32Array(n * 3);
-  const c = new THREE.Color(g.userData.ink ? colors.ink : colors.skin);
-  for (let i = 0; i < n; i++) { col[3 * i] = c.r; col[3 * i + 1] = c.g; col[3 * i + 2] = c.b; }
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  if (!crisp) { g.computeVertexNormals(); return g; }
+  for (const gr of m.groups || []) g.addGroup(gr.start, gr.count, gr.ink ? 1 : 0);
+  const c = toCreasedNormals(g, (40 * Math.PI) / 180);
+  g.dispose();
+  return c;
 }
 function show(geos) {
   for (const o of [...group.children]) { group.remove(o); o.geometry.dispose(); }
   for (const g of geos) {
-    const m = new THREE.Mesh(g, material);
+    const m = new THREE.Mesh(g, g.groups.length ? mats : skinMat);
     m.customDepthMaterial = depthMat;
     m.castShadow = true;
     group.add(m);
@@ -195,29 +197,92 @@ new ResizeObserver(resize).observe(viewer);
 resize();
 
 // ---------------------------------------------------------------- tocchi e mouse
+// tocco breve = colpetto che fa tremare; trascinare la faccina = spostarla; trascinare altrove = girare
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-let down = null, leanTarget = new THREE.Vector2(), hovering = false;
+let down = null, drag = null, leanTarget = new THREE.Vector2(), hovering = false, lastHover = 0;
 function toNdc(e) {
   const r = canvas.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
 }
-canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
-canvas.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) { down = null; return; }
-  down = null;
+function pick(e) {
   toNdc(e);
   ray.setFromCamera(ndc, camera);
-  const hit = ray.intersectObjects(group.children)[0];
-  if (hit) { U.uPoke.value.copy(hit.point); U.uPokeAge.value = 0; U.uPokeAmp.value = 1; }
-});
+  return ray.intersectObjects(group.children)[0];
+}
+function onFace(pt) {
+  const f = current && current.face;
+  if (!f || frames) return false;
+  const d = [pt.x - f.p[0], pt.y - f.p[1], pt.z - f.p[2]];
+  const dot = (a) => d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+  const u = dot(f.U) / f.W, v = dot(f.V) / f.W, w = dot(f.N) / f.W;
+  return Math.abs(u) < 0.5 && v > -0.3 && v < 0.26 && Math.abs(w) < 0.4;
+}
+function poke(pt) { U.uPoke.value.copy(pt); U.uPokeAge.value = 0; U.uPokeAmp.value = 1; }
+
+// in fase di cattura, prima di OrbitControls: se si prende la faccina la rotazione resta ferma
+viewer.addEventListener('pointerdown', (e) => {
+  if (e.target !== canvas) return;
+  down = { x: e.clientX, y: e.clientY };
+  const hit = pick(e);
+  if (hit && onFace(hit.point)) {
+    drag = { moved: false, p: null, n: null, start: hit.point.clone() };
+    controls.enabled = false;
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+  }
+}, { capture: true });
+
 canvas.addEventListener('pointermove', (e) => {
+  if (drag) {
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) drag.moved = true;
+    if (!drag.moved) return;
+    const hit = pick(e);
+    if (hit) {
+      drag.p = hit.point.clone();
+      drag.n = (hit.normal || hit.face.normal).clone().normalize();
+      setPreview(drag.p, drag.n);
+    }
+    return;
+  }
   if (e.pointerType !== 'mouse') return;
   toNdc(e);
   hovering = true;
   const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   right.z = 0; right.normalize();
   leanTarget.set(right.x, right.y).multiplyScalar(ndc.x * 0.9);
+  // manina sopra la faccina (raggio non a ogni movimento: la mesh è grande)
+  const now = performance.now();
+  if (!e.buttons && now - lastHover > 90) {
+    lastHover = now;
+    const hit = pick(e);
+    canvas.style.cursor = hit && onFace(hit.point) ? 'grab' : '';
+  }
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  if (drag) {
+    const d = drag;
+    drag = null;
+    controls.enabled = true;
+    canvas.style.cursor = '';
+    if (d.moved && d.p) {
+      const s = current.face.size;
+      params.facePos = { p: d.p.toArray().map((c) => c / s) };
+      save();
+      syncFaceControls();
+      requestBuild(false);
+    } else {
+      setPreview(null);
+      poke(d.start);
+    }
+    down = null;
+    return;
+  }
+  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) { down = null; return; }
+  down = null;
+  const hit = pick(e);
+  if (hit) poke(hit.point);
 });
 canvas.addEventListener('pointerleave', () => { hovering = false; leanTarget.set(0, 0); });
 
@@ -251,7 +316,6 @@ worker.onmessage = ({ data }) => {
   if (data.type === 'frames') {
     if (data.job !== job || !data.frames.length) return;
     frames = data.frames.map((m) => makeGeometry(m, false));
-    F.uFaceOn.value = 0;
     frameStart = performance.now();
     lastFrameIdx = -1;
     return;
@@ -262,7 +326,7 @@ worker.onmessage = ({ data }) => {
     U.uBusy.value = 0;
   } else if (data.job === job) {
     const res = {
-      geos: data.parts.map((p) => makeGeometry(p.mesh, p.ink)), face: data.face,
+      geos: data.parts.map((p) => makeGeometry(p.mesh, true)), face: data.face,
       parts: data.parts, info: data.info,
     };
     if (frames) finalWaiting = res; else showFinal(res);
@@ -275,7 +339,8 @@ function showFinal(res) {
   frames = null; finalWaiting = null;
   current = res;
   const box = show(res.geos);
-  setFace(res.face);
+  setPreview(null);
+  if (res.face) prepareDrawTex(res.face);
   frame(box, firstBuild);
   firstBuild = false;
   U.uSqAge.value = 0; U.uSqAmp.value = 0.1;
@@ -284,6 +349,7 @@ function showFinal(res) {
   const s = box.getSize(new THREE.Vector3());
   const cm3 = res.info.volume / 1000;
   infoEl.textContent = `${s.x.toFixed(0)} × ${s.y.toFixed(0)} × ${s.z.toFixed(0)} mm · ${cm3.toFixed(1).replace('.', ',')} cm³ · ~${Math.round(cm3 * 1.24)} g di PLA pieno`;
+  if (res.info.faceMissing) infoEl.textContent += ' · la faccina qui non trova posto';
   updateDownloads();
 }
 
@@ -304,7 +370,7 @@ renderer.setAnimationLoop(() => {
       const keep = frames;
       // le geometrie dei fotogrammi si riusano: si tolgono dal gruppo senza liberarle
       for (const o of [...group.children]) { group.remove(o); if (!keep.includes(o.geometry)) o.geometry.dispose(); }
-      const m = new THREE.Mesh(frames[i], material);
+      const m = new THREE.Mesh(frames[i], skinMat);
       m.customDepthMaterial = depthMat; m.castShadow = true;
       group.add(m);
       U.uH.value = Math.max(5, new THREE.Box3().setFromObject(group).max.z);
@@ -334,13 +400,13 @@ function renderShapes() {
     b.lastChild.textContent = s.name;
     b.title = s.name;
     b.classList.toggle('on', params.shape === s.k);
-    b.onclick = () => { if (params.shape === s.k) return; params.shape = s.k; save(); renderShapes(); requestBuild(); };
+    b.onclick = () => { if (params.shape === s.k) return; params.shape = s.k; params.facePos = null; save(); renderShapes(); syncFaceControls(); requestBuild(); };
     shapesEl.append(b);
   }
 }
 renderShapes();
 
-const fmt = { molle: (v) => v + '%', colata: (v) => v + '%', gonfio: (v) => (v > 0 ? '+' : '') + v, facciaDim: (v) => v + '%', facciaAlt: (v) => v + '%', size: (v) => v + ' mm' };
+const fmt = { molle: (v) => v + '%', colata: (v) => v + '%', gonfio: (v) => (v > 0 ? '+' : '') + v, facciaDim: (v) => v + '%', facciaRot: (v) => v + '°', size: (v) => v + ' mm' };
 let debounce = 0;
 for (const id of Object.keys(fmt)) {
   const el = document.getElementById(id);
@@ -367,9 +433,12 @@ for (const id of ['espressione', 'faccia', 'qualita']) {
 const dueColori = document.getElementById('dueColori');
 dueColori.checked = !!params.dueColori;
 dueColori.onchange = () => { params.dueColori = dueColori.checked; save(); requestBuild(false); };
+const resetFace = document.getElementById('resetFace');
+resetFace.onclick = () => { params.facePos = null; save(); syncFaceControls(); requestBuild(false); };
 function syncFaceControls() {
   const none = params.faccia === 'nessuna';
-  for (const id of ['facciaDim', 'facciaAlt', 'dueColori']) document.getElementById(id).disabled = none;
+  for (const id of ['facciaDim', 'facciaRot', 'dueColori']) document.getElementById(id).disabled = none;
+  resetFace.disabled = none || !params.facePos;
   document.querySelectorAll('#espressione button').forEach((b) => (b.disabled = none));
 }
 syncFaceControls();
@@ -380,8 +449,8 @@ for (const id of ['skin', 'ink']) {
   el.addEventListener('input', () => {
     colors[id] = el.value; save();
     F.uInk.value.set(colors.ink);
-    for (const o of group.children) paint(o.geometry);
-    if (current) for (const g of current.geos) if (!group.children.some((o) => o.geometry === g)) paint(g);
+    skinMat.color.set(colors.skin);
+    inkMat.color.set(colors.ink);
   });
 }
 
@@ -399,7 +468,9 @@ async function openFile(file) {
     worker.postMessage({ type: 'source', key, pos }, [pos.buffer]);
     userModel = { key, name: file.name.replace(/\.[^.]+$/, '').slice(0, 18) };
     params.shape = key;
+    params.facePos = null;
     renderShapes();
+    syncFaceControls();
     requestBuild();
   } catch (e) {
     setStatus(String(e.message || e), true);
@@ -456,4 +527,4 @@ updateDownloads();
 
 // via
 requestBuild(false);
-window.gelatina = { params, requestBuild, U };
+window.gelatina = { params, requestBuild, U, camera, controls, get current() { return current; }, get drag() { return drag; }, onFace, pick: (x, y) => pick({ clientX: x, clientY: y }) };

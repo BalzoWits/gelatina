@@ -119,7 +119,7 @@ export const SHAPES = {
     },
   },
   papera: {
-    name: 'Papera', bounds: [-0.36, -0.55, 0, 0.36, 0.55, 0.8],
+    name: 'Papera', bounds: [-0.36, -0.55, 0, 0.36, 0.55, 0.8], faceAlt: 0.8, faceDim: 0.6,
     f(x, y, z) {
       let d = sdEllipsoid(x, y - 0.08, z - 0.24, 0.33, 0.42, 0.24);
       d = smin(d, sdSphere(x, y + 0.2, z - 0.57, 0.2), 0.1);
@@ -292,57 +292,81 @@ function edt(mask, g, feature) {
 }
 
 // ---------------------------------------------------------------- faccina
-// Coordinate in unità di larghezza della faccia (W): u verso destra, v verso l'alto, centro = (0,0).
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
-  const h = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0, 1);
-  return len2(px - ax - dx * h, py - ay - dy * h);
-}
-function curveDist(u, v, fn, a, b, n = 28) {
-  let best = Infinity, px = a, py = fn(a);
-  for (let i = 1; i <= n; i++) {
-    const x = a + ((b - a) * i) / n, y = fn(x);
-    best = Math.min(best, segDist(u, v, px, py, x, y));
-    px = x; py = y;
+// Primitive 2D in unità di larghezza della faccia (W): u a destra, v in alto, centro (0,0).
+// Le stesse primitive diventano la sagoma esatta per manifold (build.js) e l'anteprima quando la trascini.
+const strokeOf = (fn, a, b, n = 24) => Array.from({ length: n + 1 }, (_, i) => { const x = a + ((b - a) * i) / n; return [x, fn(x)]; });
+const arcOf = (cx, cy, r, n = 16) => Array.from({ length: n + 1 }, (_, i) => { const a = (Math.PI * i) / n; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; });
+export const EXPRESSIONS = ['felice', 'sorpreso', 'assonnato', 'triste'];
+export const FACE_BOX = { u: 0.5, vLo: -0.3, vHi: 0.26 }; // ingombro della faccina in unità W
+
+export function facePrims(expr, t) {
+  const eyes = (f) => [f(-0.25), f(0.25)];
+  switch (expr) {
+    case 'sorpreso': return [...eyes((x) => ({ type: 'ellipse', c: [x, 0.12], r: [0.055, 0.085] })), { type: 'ring', c: [0, -0.12], r: 0.07, t }];
+    case 'assonnato': return [...eyes((x) => ({ type: 'stroke', pts: arcOf(x, 0.06, 0.07), t })), { type: 'stroke', pts: strokeOf((x) => -0.1 + 0.07 * (x / 0.2) ** 2, -0.2, 0.2), t }];
+    case 'triste': return [...eyes((x) => ({ type: 'circle', c: [x, 0.08], r: 0.072 })), { type: 'stroke', pts: strokeOf((x) => -0.1 - 0.1 * (x / 0.26) ** 2, -0.26, 0.26), t }];
+    default: return [...eyes((x) => ({ type: 'circle', c: [x, 0.1], r: 0.06 })), { type: 'stroke', pts: strokeOf((x) => -0.09 + 0.13 * Math.abs(x / 0.34) ** 3, -0.34, 0.34), t }];
   }
-  return best;
-}
-const ellipse = (u, v, rx, ry) => (len2(u / rx, v / ry) - 1) * Math.min(rx, ry);
-function arcUp(u, v, r) { // arco con il centro in alto (occhio chiuso)
-  if (v >= 0) return Math.abs(len2(u, v) - r);
-  return Math.min(len2(u - r, v), len2(u + r, v));
 }
 
-export const EXPRESSIONS = {
-  felice(u, v, t) {
-    const eye = len2(Math.abs(u) - 0.25, v - 0.1) - 0.06;
-    const hw = 0.34;
-    const mouth = curveDist(u, v, (x) => -0.09 + 0.13 * Math.abs(x / hw) ** 3, -hw, hw) - t;
-    return Math.min(eye, mouth);
-  },
-  sorpreso(u, v, t) {
-    const eye = ellipse(Math.abs(u) - 0.25, v - 0.12, 0.055, 0.085);
-    const mouth = Math.abs(len2(u, v + 0.12) - 0.07) - t;
-    return Math.min(eye, mouth);
-  },
-  assonnato(u, v, t) {
-    const eye = arcUp(Math.abs(u) - 0.25, v - 0.06, 0.07) - t;
-    const hw = 0.2;
-    const mouth = curveDist(u, v, (x) => -0.1 + 0.07 * (x / hw) ** 2, -hw, hw) - t;
-    return Math.min(eye, mouth);
-  },
-  triste(u, v, t) {
-    const eye = len2(Math.abs(u) - 0.25, v - 0.08) - 0.072;
-    const hw = 0.26;
-    const mouth = curveDist(u, v, (x) => -0.1 - 0.1 * (x / hw) ** 2, -hw, hw) - t;
-    return Math.min(eye, mouth);
-  },
-};
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const h = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+  return len2(px - ax - dx * h, py - ay - dy * h);
+}
+// distanza 2D dalle primitive (negativa dentro), in unità W
+export function primsDist(prims, u, v) {
+  let d = Infinity;
+  for (const p of prims) {
+    let e;
+    if (p.type === 'circle') e = len2(u - p.c[0], v - p.c[1]) - p.r;
+    else if (p.type === 'ellipse') e = (len2((u - p.c[0]) / p.r[0], (v - p.c[1]) / p.r[1]) - 1) * Math.min(p.r[0], p.r[1]);
+    else if (p.type === 'ring') e = Math.abs(len2(u - p.c[0], v - p.c[1]) - p.r) - p.t;
+    else {
+      e = Infinity;
+      for (let i = 0; i + 1 < p.pts.length; i++) e = Math.min(e, segDist(u, v, p.pts[i][0], p.pts[i][1], p.pts[i + 1][0], p.pts[i + 1][1]));
+      e -= p.t;
+    }
+    if (e < d) d = e;
+  }
+  return d;
+}
+
+// immagine a 8 bit della faccina (distanza codificata) per l'anteprima nello shader, coordinate in mm
+export function faceTexture(prims, W, n = 192) {
+  const u0 = -FACE_BOX.u * W, v0 = FACE_BOX.vLo * W;
+  const su = 2 * FACE_BOX.u * W, sv = (FACE_BOX.vHi - FACE_BOX.vLo) * W;
+  const ny = Math.max(8, Math.round((n * sv) / su));
+  const scale = 0.12 * W;
+  const data = new Uint8Array(n * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < n; i++) {
+    const d = primsDist(prims, (u0 + ((i + 0.5) * su) / n) / W, (v0 + ((j + 0.5) * sv) / ny) / W) * W;
+    data[i + n * j] = Math.round(clamp(0.5 - d / scale, 0, 1) * 255);
+  }
+  return { data, nx: n, ny, min: [u0, v0], size: [su, sv], scale };
+}
+
+const norm3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+// assi della faccina: N verso fuori, V "su" (verso Z, o verso il retro se la faccina guarda in alto), U a destra
+export function faceFrame(n, rotDeg = 0) {
+  const N = norm3(n);
+  const up = Math.abs(N[2]) > 0.92 ? [0, Math.sign(N[2]), 0] : [0, 0, 1];
+  const k = dot(up, N);
+  let V = norm3([up[0] - N[0] * k, up[1] - N[1] * k, up[2] - N[2] * k]);
+  let U = cross(V, N);
+  const a = (rotDeg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const U2 = [U[0] * c + V[0] * s, U[1] * c + V[1] * s, U[2] * c + V[2] * s];
+  const V2 = [V[0] * c - U[0] * s, V[1] * c - U[1] * s, V[2] * c - U[2] * s];
+  return { U: U2, V: V2, N };
+}
 
 // ---------------------------------------------------------------- costruzione
 export const DEFAULTS = {
   shape: 'blob', size: 60, molle: 45, colata: 35, gonfio: 0,
-  faccia: 'rilievo', espressione: 'felice', facciaDim: 55, facciaAlt: 58, dueColori: false, qualita: 'normale',
+  faccia: 'rilievo', espressione: 'felice', facciaDim: 55, facciaRot: 0, facePos: null, dueColori: false, qualita: 'normale',
 };
 
 function sourceBounds(src) {
@@ -436,97 +460,98 @@ export function prepare(params, src, cache = {}, srcKey = 'x') {
   const height = bmax[2] - 3 * cell;
   const widthX = (hi[0] - lo[0]) * cell;
 
-  const face = P.faccia === 'nessuna' ? null : buildFace(P, body, bmin, bmax, height, widthX, cell);
-  if (face) bmin[1] -= face.h * 1.5;
+  const face = P.faccia === 'nessuna' ? null : placeFace(P, body, bmin, bmax, height, widthX, cell, size, src.shape);
   return { P, size, cell, body, face, bmin, bmax, height, sag };
 }
 
-function buildFace(P, body, bmin, bmax, height, widthX, cell) {
-  const W = (P.facciaDim / 100) * Math.min(widthX, 1.5 * height);
-  const u0 = 0, v0 = (P.facciaAlt / 100) * height;
-  const expr = EXPRESSIONS[P.espressione] || EXPRESSIONS.felice;
+// Dove va la faccina: punto sulla superficie + normale. Senza scelta dell'utente: davanti (-Y) al 58% dell'altezza.
+const DEFAULT_ALT = 0.58;
+function placeFace(P, body, bmin, bmax, height, widthX, cell, size, shape) {
+  // alcune forme hanno la faccia altrove (papera: sulla testa, più piccola)
+  const alt = (shape && shape.faceAlt) || DEFAULT_ALT;
+  const W = (P.facciaDim / 100) * Math.min(widthX, 1.5 * height) * ((shape && shape.faceDim) || 1);
   const t = Math.max(0.022, 0.55 / W); // mezza larghezza del tratto: almeno 1,1 mm di linea
   const h = clamp(0.035 * W, 0.8, 3);
-  const uMin = u0 - 0.55 * W, uMax = u0 + 0.55 * W, vMin = v0 - 0.32 * W, vMax = v0 + 0.3 * W;
-  // disegno 2D in una griglia fine
-  const fs = Math.min(cell / 2, W / 160);
-  const fnx = Math.ceil((uMax - uMin) / fs) + 1, fny = Math.ceil((vMax - vMin) / fs) + 1;
-  const f2 = new Float32Array(fnx * fny);
-  for (let j = 0; j < fny; j++) for (let i = 0; i < fnx; i++)
-    f2[i + fnx * j] = expr((uMin + i * fs - u0) / W, (vMin + j * fs - v0) / W, t) * W;
-  // superficie davanti (y minima dove si entra nel corpo), griglia più rada
-  const fr = W / 50;
-  const rnx = Math.ceil((uMax - uMin) / fr) + 1, rny = Math.ceil((vMax - vMin) / fr) + 1;
-  const F = new Float32Array(rnx * rny);
-  const step = cell * 0.5, FAR = 1e6;
-  for (let j = 0; j < rny; j++) for (let i = 0; i < rnx; i++) {
-    const x = uMin + i * fr, z = vMin + j * fr;
-    let y = bmin[1], prev = body(x, y, z), hit = FAR;
-    for (y += step; y <= bmax[1]; y += step) {
-      const d = body(x, y, z);
-      if (d < 0) {
-        let a = y - step, b2 = y;
-        for (let it = 0; it < 7; it++) { const m = (a + b2) / 2; if (body(x, m, z) < 0) b2 = m; else a = m; }
-        hit = (a + b2) / 2; break;
-      }
-      prev = d;
+  const grad = (p) => {
+    const e = cell * 0.5;
+    return norm3([
+      body(p[0] + e, p[1], p[2]) - body(p[0] - e, p[1], p[2]),
+      body(p[0], p[1] + e, p[2]) - body(p[0], p[1] - e, p[2]),
+      body(p[0], p[1], p[2] + e) - body(p[0], p[1], p[2] - e),
+    ]);
+  };
+  let p = null, n = null;
+  if (P.facePos && Array.isArray(P.facePos.p)) {
+    // punto scelto col mouse (salvato in frazioni della misura): lo si riporta sulla superficie
+    p = P.facePos.p.map((c) => c * size);
+    for (let i = 0; i < 10; i++) {
+      const d = body(p[0], p[1], p[2]);
+      if (Math.abs(d) < cell * 0.02) break;
+      const g = grad(p);
+      p = [p[0] - g[0] * d, p[1] - g[1] * d, p[2] - g[2] * d];
     }
-    F[i + rnx * j] = hit;
+    if (Math.abs(body(p[0], p[1], p[2])) > cell * 2) p = null; else n = grad(p);
   }
-  const bil = (arr, nx, ny, s, u, v) => {
-    let fx = (u - uMin) / s, fy = (v - vMin) / s;
-    if (fx < 0 || fy < 0 || fx > nx - 1 || fy > ny - 1) return FAR;
-    let i = Math.min(Math.floor(fx), nx - 2), j = Math.min(Math.floor(fy), ny - 2);
-    const tx = fx - i, ty = fy - j, n = i + nx * j;
-    const a = arr[n] + (arr[n + 1] - arr[n]) * tx, c = arr[n + nx] + (arr[n + nx + 1] - arr[n + nx]) * tx;
-    return a + (c - a) * ty;
-  };
-  const draw = (x, z) => bil(f2, fnx, fny, fs, x, z);
-  const front = (x, z) => bil(F, rnx, rny, fr, x, z);
-  // rilievo: lastrina che segue la superficie, fuori di h. incisione: tolta per h.
-  const raised = (x, y, z) => {
-    const d = draw(x, z); if (d > 2 * h) return d;
-    const fy = front(x, z);
-    return Math.max(d, fy - h - y, y - fy - 2 * h);
-  };
-  const carved = (x, y, z) => {
-    const d = draw(x, z); if (d > 2 * h) return d;
-    const fy = front(x, z);
-    return Math.max(d, y - fy - h, fy - h - y);
-  };
-  // per colorare la faccina nella vista: disegno e superficie davanti come immagini a 8 bit
-  const scaleD = 0.12 * W; // ±scaleD/2 mm di distanza codificati in 0..255
-  const tex = new Uint8Array(fnx * fny);
-  for (let n = 0; n < tex.length; n++) tex[n] = Math.round(clamp(0.5 - f2[n] / scaleD, 0, 1) * 255);
-  let y0 = Infinity, y1 = -Infinity;
-  for (const v of F) if (v < FAR) { y0 = Math.min(y0, v); y1 = Math.max(y1, v); }
-  const yr = Math.max(1e-3, y1 - y0);
-  const front8 = new Uint8Array(rnx * rny);
-  for (let n = 0; n < F.length; n++) front8[n] = F[n] < FAR ? Math.round(clamp((F[n] - y0) / yr, 0, 1) * 254) : 255;
-  const view = {
-    draw: { data: tex, nx: fnx, ny: fny, min: [uMin - fs / 2, vMin - fs / 2], size: [fnx * fs, fny * fs], scale: scaleD },
-    front: { data: front8, nx: rnx, ny: rny, min: [uMin - fr / 2, vMin - fr / 2], size: [rnx * fr, rny * fr], y0, range: yr * 255 / 254 },
-    depth: 2.5 * h,
-  };
-  return { W, h, raised, carved, view };
-}
-
-// le parti da costruire: [{ name, sdf(x,y,z), ink }]
-export function parts(M) {
-  const { P, body, face } = M;
-  if (!face) return [{ name: 'corpo', sdf: body }];
-  if (P.faccia === 'rilievo') {
-    if (P.dueColori) return [
-      { name: 'corpo', sdf: body },
-      { name: 'faccia', sdf: (x, y, z) => Math.max(face.raised(x, y, z), -body(x, y, z)), ink: true },
-    ];
-    return [{ name: 'corpo', sdf: (x, y, z) => Math.min(body(x, y, z), face.raised(x, y, z)), faceMask: true }];
+  if (!p) {
+    // davanti: raggio lungo +Y, provando altezze vicine se in quel punto non c'è niente
+    for (const dz of [0, 0.1, -0.1, 0.2, -0.2, 0.3, -0.3]) {
+      const z = (alt + dz) * height;
+      const step = cell * 0.5;
+      for (let y = bmin[1]; y <= bmax[1]; y += step) {
+        if (body(0, y, z) < 0) {
+          let a = y - step, b2 = y;
+          for (let it = 0; it < 8; it++) { const m = (a + b2) / 2; if (body(0, m, z) < 0) b2 = m; else a = m; }
+          p = [0, (a + b2) / 2, z];
+          break;
+        }
+      }
+      if (p) break;
+    }
+    if (!p) return null;
+    n = [0, -1, 0];
   }
-  if (P.dueColori) return [
-    { name: 'corpo', sdf: (x, y, z) => Math.max(body(x, y, z), -face.carved(x, y, z)) },
-    { name: 'faccia', sdf: (x, y, z) => Math.max(body(x, y, z), face.carved(x, y, z)), ink: true },
-  ];
-  return [{ name: 'corpo', sdf: (x, y, z) => Math.max(body(x, y, z), -face.carved(x, y, z)), faceMask: true }];
+  const frame = faceFrame(n, P.facciaRot || 0);
+  const { U, V, N } = frame;
+  // prima superficie incontrata scendendo lungo -N, su una griglia che copre la faccina (un po' più larga)
+  const RU = 36, RV = 26, MISS = -1e6;
+  const u0 = -FACE_BOX.u * 1.15 * W, v0 = (FACE_BOX.vLo - 0.06) * W;
+  const du = (2 * FACE_BOX.u * 1.15 * W) / RU, dv = ((FACE_BOX.vHi - FACE_BOX.vLo + 0.12) * W) / RV;
+  const S = new Float64Array((RU + 1) * (RV + 1)).fill(MISS);
+  let wMin = Infinity, wMax = -Infinity;
+  const step = cell * 0.5;
+  for (let j = 0; j <= RV; j++) for (let i = 0; i <= RU; i++) {
+    const u = u0 + i * du, v = v0 + j * dv;
+    const q = (w) => [p[0] + U[0] * u + V[0] * v + N[0] * w, p[1] + U[1] * u + V[1] * v + N[1] * w, p[2] + U[2] * u + V[2] * v + N[2] * w];
+    for (let w = 0.6 * W; w >= -0.6 * W; w -= step) {
+      let x = q(w);
+      if (body(x[0], x[1], x[2]) < 0) {
+        let a = w + step, b2 = w;
+        for (let it = 0; it < 6; it++) { const m = (a + b2) / 2; x = q(m); if (body(x[0], x[1], x[2]) < 0) b2 = m; else a = m; }
+        const s = (a + b2) / 2;
+        S[i + (RU + 1) * j] = s; wMin = Math.min(wMin, s); wMax = Math.max(wMax, s);
+        break;
+      }
+    }
+  }
+  if (wMin === Infinity) { wMin = 0; wMax = 0; }
+  // strato che segue la prima superficie lungo N, fra s+lo e s+hi. Fa da cima (rilievo) o da fondo (incisa)
+  // del timbro e lo limita: nelle pareti sottili (tazza) non passa da parte a parte. Misurato lungo N e non con
+  // il campo di distanza, che dopo la sfocatura nelle pareti sottili non è più metrico.
+  const slab = (lo, hi) => (x, y, z) => {
+    const dx = x - p[0], dy = y - p[1], dz = z - p[2];
+    const fu = (dx * U[0] + dy * U[1] + dz * U[2] - u0) / du, fv = (dx * V[0] + dy * V[1] + dz * V[2] - v0) / dv;
+    const w = dx * N[0] + dy * N[1] + dz * N[2];
+    if (fu < 0 || fv < 0 || fu > RU || fv > RV) return 1e3;
+    const i = Math.min(Math.floor(fu), RU - 1), j = Math.min(Math.floor(fv), RV - 1), tu = fu - i, tv = fv - j;
+    const n0 = i + (RU + 1) * j, a = S[n0], b = S[n0 + 1], c = S[n0 + RU + 1], d = S[n0 + RU + 2];
+    if (a === MISS || b === MISS || c === MISS || d === MISS) return 1e3;
+    const s = (a + (b - a) * tu) * (1 - tv) + (c + (d - c) * tu) * tv;
+    return Math.max(w - (s + hi), s + lo - w);
+  };
+  return {
+    W, t, h, p, frame, prims: facePrims(P.espressione, t), slab,
+    wLo: wMin - 2.5 * h - cell, wHi: wMax + 3.5 * h + cell,
+  };
 }
 
 // griglia rada della forma, per i fotogrammi della trasformazione

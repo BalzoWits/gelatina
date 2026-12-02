@@ -30,7 +30,7 @@
   <section class="viewer" id="viewer">
     <canvas id="c"></canvas>
     <div class="status" id="status" hidden></div>
-    <div class="hint" id="hint">Toccalo per farlo tremare · trascina per girare</div>
+    <div class="hint" id="hint">Toccalo per farlo tremare · trascina la faccina per spostarla · trascina altrove per girare</div>
     <div class="drop" id="drop" hidden>Lascia qui il file STL, 3MF o OBJ</div>
   </section>
 
@@ -61,7 +61,8 @@
         <button data-v="rilievo">In rilievo</button><button data-v="incisa">Incisa</button><button data-v="nessuna">Niente</button>
       </div>
       <div class="field"><label for="facciaDim">Grandezza</label><input type="range" id="facciaDim" min="20" max="90" step="1"><output></output></div>
-      <div class="field"><label for="facciaAlt">Altezza</label><input type="range" id="facciaAlt" min="15" max="90" step="1"><output></output></div>
+      <div class="field"><label for="facciaRot">Rotazione</label><input type="range" id="facciaRot" min="-90" max="90" step="1"><output></output></div>
+      <p class="small">Trascina la faccina sul modello per spostarla. <button type="button" class="link" id="resetFace">Rimettila davanti</button></p>
       <label class="check"><input type="checkbox" id="dueColori"> Faccina in un altro colore (3MF in due parti)</label>
       <div class="colors">
         <label>Pelle <input type="color" id="skin"></label>

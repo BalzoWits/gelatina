@@ -9,10 +9,11 @@ Tutto passa da un campo di distanza con segno ([js/sdf.js](js/sdf.js)):
 1. la forma diventa una griglia di distanze: le forme della libreria sono funzioni, i modelli caricati si voxelizzano col numero di avvolgimento lungo colonne verticali (regge anche pezzi sovrapposti), poi la trasformata di distanza esatta;
 2. **Quanto è molle**: sfocatura gaussiana della griglia. Gli spigoli si arrotondano e le parti sottili si sciolgono; un piccolo gonfiaggio compensa il restringimento;
 3. **Quanto si siede**: la gelatina si allarga alla base e si abbassa;
-4. taglio piatto sotto, faccina proiettata sul davanti (-Y), che segue la superficie;
-5. `Manifold.levelSet` (manifold-3d) trasforma il campo in una mesh chiusa.
+4. taglio piatto sotto;
+5. `Manifold.levelSet` (manifold-3d) trasforma il campo in una mesh chiusa;
+6. la faccina si aggiunge con le booleane ([js/build.js](js/build.js)). La sagoma 2D è esatta (cerchi e tratti fatti di dischi uniti a due a due), viene estrusa lungo la normale del punto scelto e limitata da uno strato che segue la prima superficie lungo la normale. Per il rilievo la cima sta a +h dalla superficie, per l'incisa il fondo sta a -h. Lo strato non usa il campo di distanza, che dopo la sfocatura nelle pareti sottili non è più metrico. I triangoli della faccina si riconoscono da `runOriginalID` e nella vista prendono il colore dei tratti.
 
-La trasformazione animata si calcola su griglie rade, interpolando la distanza fra la forma vecchia e quella nuova, e viene mostrata prima che la mesh vera sia pronta. Il tremolio (respiro, colpetti, inclinazione verso il mouse) è nello shader e non tocca la geometria esportata. La faccina nella vista si colora per pixel: il disegno 2D arriva allo shader come texture.
+La trasformazione animata si calcola su griglie rade, interpolando la distanza fra la forma vecchia e quella nuova, e viene mostrata prima che la mesh vera sia pronta. Il tremolio (respiro, colpetti, inclinazione verso il mouse) è nello shader e non tocca la geometria esportata. La faccina si sposta trascinandola sul modello: durante il trascinamento è un'anteprima disegnata nello shader (texture 2D proiettata lungo la normale), al rilascio si ricostruisce. La posizione si salva in frazioni della misura e viene riportata sulla superficie a ogni ricostruzione; cambiando forma torna davanti.
 
 "Faccina in un altro colore" esporta un 3MF con corpo e faccina come oggetti separati: intarsio se è incisa, pezzo appoggiato se è in rilievo. I file non contengono impostazioni di stampa.
 
@@ -20,7 +21,8 @@ La trasformazione animata si calcola su griglie rade, interpolando la distanza f
 
 - `index.html`, `style.css`, `icon.svg`
 - `js/app.js`: scena three.js, comandi, download
-- `js/sdf.js`: motore (niente DOM, gira anche in node)
+- `js/sdf.js`: motore (niente DOM, gira anche in node): forme, griglie, faccina 2D e posizionamento
+- `js/build.js`: mesh finali con manifold (corpo + faccina con le booleane)
 - `js/worker.js`: manifold nel worker
 - `js/loaders.js`: lettura STL/3MF/OBJ (da render-maker)
 - `js/export.js`: STL e 3MF (da stamp-roller)
